@@ -25,6 +25,19 @@ public interface ITInvestClient
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Перечисляет исполненные операции по одной текущей бумаге за всю историю выбранного счёта.
+    /// </summary>
+    /// <param name="accountId">Идентификатор инвестиционного счёта T-Invest.</param>
+    /// <param name="position">Позиция выбранного счёта с идентификаторами инструмента.</param>
+    /// <param name="operationTypes">Типы операций, которые требуется получить.</param>
+    /// <param name="cancellationToken">Токен отмены загрузки истории.</param>
+    IAsyncEnumerable<OperationDto> GetOperationsAsync(
+        string accountId,
+        PortfolioPositionDto position,
+        IReadOnlyCollection<string> operationTypes,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Возвращает справочную информацию об инструменте.
     /// </summary>
     /// <param name="instrumentUid">Уникальный идентификатор инструмента T-Invest.</param>

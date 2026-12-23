@@ -13,7 +13,10 @@ public sealed class PortfolioExportServiceTests
     {
         // Arrange
         PortfolioPosition[] positions = new[] { Position("Issuer A", 100m), Position("Issuer B", 50m) };
-        var provider = new StubPortfolioProvider(positions);
+        var payment = new IssuerPayment("Issuer A", "Финансы", "RUB", PaymentType.Coupon, 12.34m);
+        var trade = new PortfolioTrade(DateTimeOffset.UnixEpoch, "Issuer B", "B", "Bond", null,
+            TradeSide.Buy, 2, 25m, "RUB", false);
+        var provider = new StubPortfolioProvider(new PortfolioData(positions, [payment], [trade]));
         var exporter = new CapturingPortfolioExporter();
         var service = new PortfolioExportService(provider, exporter, new IssuerAggregator());
         var account = new InvestmentAccount("account-id", "Account");
@@ -28,6 +31,8 @@ public sealed class PortfolioExportServiceTests
             Assert.That(provider.SelectedAccount, Is.SameAs(account));
             Assert.That(exporter.Path, Is.EqualTo("portfolio.xlsx"));
             Assert.That(exporter.Snapshot, Is.SameAs(result));
+            Assert.That(result.Trades.Single(), Is.EqualTo(trade));
+            Assert.That(result.Issuers.Single(item => item.Issuer == "Issuer A").TotalPaid, Is.EqualTo(12.34m));
             Assert.That(result.Issuers.Single(item => item.Issuer == "Issuer A").Share, Is.EqualTo(2m / 3m));
         });
     }
@@ -52,7 +57,7 @@ public sealed class PortfolioExportServiceTests
             null);
     }
 
-    private sealed class StubPortfolioProvider(IReadOnlyList<PortfolioPosition> positions) : IPortfolioProvider
+    private sealed class StubPortfolioProvider(PortfolioData portfolio) : IPortfolioProvider
     {
         public int CallCount { get; private set; }
         public InvestmentAccount? SelectedAccount { get; private set; }
@@ -60,14 +65,14 @@ public sealed class PortfolioExportServiceTests
         public Task<IReadOnlyList<InvestmentAccount>> GetAccountsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<InvestmentAccount>>([]);
 
-        public Task<IReadOnlyList<PortfolioPosition>> GetPositionsAsync(
+        public Task<PortfolioData> GetPortfolioAsync(
             InvestmentAccount account,
             CancellationToken cancellationToken = default)
         {
             CallCount++;
             SelectedAccount = account;
 
-            return Task.FromResult(positions);
+            return Task.FromResult(portfolio);
         }
     }
 

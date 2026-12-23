@@ -63,6 +63,64 @@ public sealed class IssuerAggregatorTests
     }
 
     [Test]
+    public void CreateSnapshot_PaymentsForSeveralInstruments_SumsOncePerIssuerAndCurrency()
+    {
+        // Arrange
+        var portfolio = new PortfolioData(
+            [Position("A", "rub", 200m), Position("A", "RUB", 100m), Position("B", "RUB", 100m)],
+            [
+                new IssuerPayment("A", "Финансы", "RUB", PaymentType.Dividend, 12.35m),
+                new IssuerPayment("A", "Финансы", "rub", PaymentType.Dividend, 4.65m),
+                new IssuerPayment("A", "Финансы", "RUB", PaymentType.Coupon, 5m),
+                new IssuerPayment("A", "Финансы", "RUB", PaymentType.BondRepayment, 1000m),
+                new IssuerPayment("A", "Финансы", "USD", PaymentType.Dividend, 7m)
+            ],
+            []);
+
+        // Act
+        var snapshot = _aggregator.CreateSnapshot(portfolio);
+
+        // Assert
+        var rub = snapshot.Issuers.Single(item => item.Issuer == "A" && item.Currency == "RUB");
+        var usd = snapshot.Issuers.Single(item => item.Currency == "USD");
+        Assert.Multiple(() =>
+        {
+            Assert.That(snapshot.Issuers, Has.Count.EqualTo(3));
+            Assert.That(rub.Dividends, Is.EqualTo(17m));
+            Assert.That(rub.Coupons, Is.EqualTo(5m));
+            Assert.That(rub.Income, Is.EqualTo(22m));
+            Assert.That(rub.BondRepayments, Is.EqualTo(1000m));
+            Assert.That(rub.TotalPaid, Is.EqualTo(1022m));
+            Assert.That(rub.MarketValue, Is.EqualTo(300m));
+            Assert.That(rub.Share, Is.EqualTo(0.75m));
+            Assert.That(usd.TotalPaid, Is.EqualTo(7m));
+            Assert.That(usd.Share, Is.Zero);
+            Assert.That(snapshot.Issuers.Single(item => item.Issuer == "B").TotalPaid, Is.Zero);
+        });
+    }
+
+    [Test]
+    public void CreateSnapshot_OnlyClosedPositionWithHistory_ExcludesIssuerAndTrades()
+    {
+        // Arrange
+        var payment = new IssuerPayment("A", "Финансы", "RUB", PaymentType.Coupon, 1.01m);
+        var trade = new PortfolioTrade(DateTimeOffset.UnixEpoch, "A", "A", "Bond", null,
+            TradeSide.Sell, 10, 100m, "RUB", false);
+        var portfolio = new PortfolioData([], [payment], [trade]);
+
+        // Act
+        var snapshot = _aggregator.CreateSnapshot(portfolio);
+
+        // Assert
+        Assert.Multiple(() =>
+        {
+            Assert.That(snapshot.Positions, Is.Empty);
+            Assert.That(snapshot.Issuers, Is.Empty);
+            Assert.That(snapshot.Trades, Is.Empty);
+        });
+    }
+
+    [Test]
     public void CreateSnapshot_EmptyPortfolio_ReturnsEmptyPositionsAndIssuers()
     {
         // Arrange

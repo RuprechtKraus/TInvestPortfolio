@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using TInvestPortfolio.Core.Abstractions;
 using TInvestPortfolio.Core.Models;
 using TInvestPortfolio.Infrastructure.TInvest.Models;
@@ -10,6 +9,29 @@ namespace TInvestPortfolio.Infrastructure.TInvest;
 /// </summary>
 public sealed class TInvestPortfolioProvider(ITInvestClient client) : IPortfolioProvider
 {
+    private const int MaxConcurrentPositions = 4;
+
+    private static readonly Dictionary<string, PaymentType> PaymentTypes = new()
+    {
+        ["OPERATION_TYPE_DIVIDEND"] = PaymentType.Dividend,
+        ["OPERATION_TYPE_DIV_EXT"] = PaymentType.Dividend,
+        ["OPERATION_TYPE_COUPON"] = PaymentType.Coupon,
+        ["OPERATION_TYPE_BOND_REPAYMENT"] = PaymentType.BondRepayment,
+        ["OPERATION_TYPE_BOND_REPAYMENT_FULL"] = PaymentType.BondRepayment
+    };
+
+    private static readonly Dictionary<string, TradeSide> TradeSides = new()
+    {
+        ["OPERATION_TYPE_BUY"] = TradeSide.Buy,
+        ["OPERATION_TYPE_BUY_CARD"] = TradeSide.Buy,
+        ["OPERATION_TYPE_BUY_MARGIN"] = TradeSide.Buy,
+        ["OPERATION_TYPE_DELIVERY_BUY"] = TradeSide.Buy,
+        ["OPERATION_TYPE_SELL"] = TradeSide.Sell,
+        ["OPERATION_TYPE_SELL_CARD"] = TradeSide.Sell,
+        ["OPERATION_TYPE_SELL_MARGIN"] = TradeSide.Sell,
+        ["OPERATION_TYPE_DELIVERY_SELL"] = TradeSide.Sell
+    };
+
     /// <summary>
     /// Получает открытые инвестиционные счета пользователя.
     /// </summary>
@@ -24,66 +46,77 @@ public sealed class TInvestPortfolioProvider(ITInvestClient client) : IPortfolio
             .ToList();
     }
 
-    /// <summary>
-    /// Получает и обогащает позиции выбранного инвестиционного счёта.
-    /// </summary>
-    /// <param name="account">Счёт, для которого запрашиваются позиции.</param>
-    /// <param name="cancellationToken">Токен отмены операции.</param>
-    /// <returns>Список позиций портфеля с данными эмитентов и облигаций.</returns>
-    public async Task<IReadOnlyList<PortfolioPosition>> GetPositionsAsync(
+    /// <inheritdoc />
+    public async Task<PortfolioData> GetPortfolioAsync(
         InvestmentAccount account,
         CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<PortfolioPositionDto> positions =
-            await client.GetPortfolioAsync(account.Id, cancellationToken);
+        var positions = await client.GetPortfolioAsync(account.Id, cancellationToken);
+        var lookup = new InstrumentLookup(client, cancellationToken);
+        var current = positions
+            .Where(position => !string.IsNullOrWhiteSpace(position.InstrumentUid) &&
+                               (position.Quantity?.ToDecimal() ?? 0m) != 0m)
+            .ToArray();
 
-        var instrumentCache = new ConcurrentDictionary<string, Task<InstrumentDto>>();
-        var assetCache = new ConcurrentDictionary<string, Task<AssetDto?>>();
-        var bondCache = new ConcurrentDictionary<string, Task<BondDto?>>();
+        // Заполняем массив по индексу, чтобы при параллельной загрузке сохранить порядок позиций для Zip.
+        var holdings = new PortfolioPosition[current.Length];
+        var parallelOptions = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = MaxConcurrentPositions,
+            CancellationToken = cancellationToken
+        };
+        await Parallel.ForEachAsync(Enumerable.Range(0, current.Length), parallelOptions, async (index, _) =>
+        {
+            holdings[index] = await MapPositionAsync(account, current[index], lookup);
+        });
 
-        IEnumerable<Task<PortfolioPosition>> positionTasks = positions
-            .Where(position => !string.IsNullOrWhiteSpace(position.InstrumentUid))
-            .Select(position => MapPositionAsync(
-                        account,
-                        position,
-                        instrumentCache,
-                        assetCache,
-                        bondCache,
-                        cancellationToken));
+        var payments = new List<IssuerPayment>();
+        var trades = new List<PortfolioTrade>();
+        var types = PaymentTypes.Keys.Concat(TradeSides.Keys).ToArray();
+        var instruments = current.Zip(holdings)
+            .DistinctBy(pair => pair.First.InstrumentUid, StringComparer.OrdinalIgnoreCase);
+        foreach (var (position, holding) in instruments)
+        {
+            await foreach (var operation in client.GetOperationsAsync(account.Id, position, types, cancellationToken))
+            {
+                if (PaymentTypes.TryGetValue(operation.Type, out var paymentType))
+                {
+                    var payment = MapPayment(operation, holding, paymentType);
+                    if (payment is not null)
+                    {
+                        payments.Add(payment);
+                    }
+                }
+                else if (TradeSides.TryGetValue(operation.Type, out var side))
+                {
+                    trades.AddRange(MapTrades(operation, holding, side));
+                }
+            }
+        }
 
-        return await Task.WhenAll(positionTasks);
+        return new PortfolioData(holdings, payments, trades);
     }
 
-    private async Task<PortfolioPosition> MapPositionAsync(
+    private static async Task<PortfolioPosition> MapPositionAsync(
         InvestmentAccount account,
         PortfolioPositionDto position,
-        ConcurrentDictionary<string, Task<InstrumentDto>> instrumentCache,
-        ConcurrentDictionary<string, Task<AssetDto?>> assetCache,
-        ConcurrentDictionary<string, Task<BondDto?>> bondCache,
-        CancellationToken cancellationToken)
+        InstrumentLookup lookup)
     {
-        var instrument =
-            await instrumentCache.GetOrAdd(
-                position.InstrumentUid,
-                id => client.GetInstrumentAsync(id, cancellationToken));
-        var asset = string.IsNullOrWhiteSpace(instrument.AssetUid)
-            ? null
-            : await assetCache.GetOrAdd(instrument.AssetUid, id => client.GetAssetAsync(id, cancellationToken));
+        var info = await lookup.GetPositionInstrumentAsync(position);
+        var instrument = info.Instrument;
         var bond = string.Equals(instrument.InstrumentType, "bond", StringComparison.OrdinalIgnoreCase)
-            ? await bondCache.GetOrAdd(position.InstrumentUid, id => client.GetBondAsync(id, cancellationToken))
+            ? await lookup.GetBondAsync(position.InstrumentUid)
             : null;
 
         var quantity = position.Quantity?.ToDecimal() ?? 0m;
         var currentPrice = position.CurrentPrice?.ToDecimal() ?? 0m;
-        var issuer = asset?.Brand?.Company ?? asset?.Brand?.Name ?? asset?.Name ?? instrument.Name;
-        var sector = SectorLocalizer.ToRussian(asset?.Brand?.Sector);
 
         return new PortfolioPosition(
             account.Name,
-            string.IsNullOrWhiteSpace(instrument.Ticker) ? position.Ticker : instrument.Ticker,
+            info.Ticker,
             instrument.Name,
-            issuer,
-            sector,
+            info.Issuer,
+            info.Sector,
             instrument.InstrumentType,
             instrument.Isin,
             quantity,
@@ -105,4 +138,74 @@ public sealed class TInvestPortfolioProvider(ITInvestClient client) : IPortfolio
                     bond.RiskLevel));
     }
 
+    private static IssuerPayment? MapPayment(OperationDto operation, PortfolioPosition position, PaymentType type)
+    {
+        var amount = operation.Payment?.ToDecimal() ?? 0m;
+        if (amount <= 0m)
+        {
+            return null;
+        }
+
+        var currency = operation.Payment?.Currency;
+        return new IssuerPayment(
+            position.Issuer,
+            position.Sector,
+            string.IsNullOrWhiteSpace(currency) ? position.Currency : currency,
+            type,
+            amount);
+    }
+
+    private static IEnumerable<PortfolioTrade> MapTrades(
+        OperationDto operation,
+        PortfolioPosition position,
+        TradeSide side)
+    {
+        if (operation.TradesInfo?.Trades is { } trades && trades.Any(trade => trade.Quantity > 0))
+        {
+            foreach (var trade in trades.Where(trade => trade.Quantity > 0))
+            {
+                yield return MapTrade(operation, position, side, trade.Quantity, trade);
+            }
+
+            yield break;
+        }
+
+        // Без детализации учитываем только исполненную часть поручения.
+        var quantity = operation.QuantityDone > 0 ? operation.QuantityDone : operation.Quantity - operation.QuantityRest;
+        if (quantity > 0)
+        {
+            yield return MapTrade(operation, position, side, quantity, null);
+        }
+    }
+
+    private static PortfolioTrade MapTrade(
+        OperationDto operation,
+        PortfolioPosition position,
+        TradeSide side,
+        long quantity,
+        OperationTradeDto? trade)
+    {
+        // Цена поручения может отличаться от цены каждого из его исполнений.
+        var price = trade is null ? operation.Price : trade.Price;
+        var currency = string.IsNullOrWhiteSpace(price?.Currency) ? operation.Price?.Currency : price.Currency;
+        if (string.IsNullOrWhiteSpace(currency))
+        {
+            currency = operation.Payment?.Currency;
+        }
+
+        var date = trade?.Date ?? operation.Date ??
+                   throw new InvalidOperationException($"T-Invest returned a trade without a date for {position.Ticker}.");
+
+        return new PortfolioTrade(
+            date,
+            position.Issuer,
+            position.Ticker,
+            position.Name,
+            position.Isin,
+            side,
+            quantity,
+            price?.ToDecimal(),
+            string.IsNullOrWhiteSpace(currency) ? position.Currency : currency,
+            trade is null);
+    }
 }

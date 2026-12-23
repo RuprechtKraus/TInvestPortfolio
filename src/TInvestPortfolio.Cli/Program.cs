@@ -54,10 +54,10 @@ try
         return 0;
     }
 
-    Console.WriteLine($"Loading portfolio for account: {account.Name}");
+    Console.WriteLine($"Loading portfolio and operation history for account: {account.Name}");
     var exportService = host.Services.GetRequiredService<PortfolioExportService>();
     var snapshot = await exportService.ExportAsync(account, outputPath);
-    Console.WriteLine($"Exported {snapshot.Positions.Count} positions to:");
+    Console.WriteLine($"Exported {snapshot.Positions.Count} positions and {snapshot.Trades.Count} trades to:");
     Console.WriteLine(outputPath);
 
     return 0;

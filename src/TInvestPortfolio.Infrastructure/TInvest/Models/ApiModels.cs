@@ -43,6 +43,9 @@ public sealed class PortfolioResponse
 [PublicAPI]
 public sealed class PortfolioPositionDto
 {
+    [JsonPropertyName("figi")]
+    public string? Figi { get; init; }
+
     [JsonPropertyName("instrumentUid")]
     public string InstrumentUid { get; init; } = string.Empty;
 

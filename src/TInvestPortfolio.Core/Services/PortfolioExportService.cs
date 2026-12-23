@@ -4,7 +4,7 @@ using TInvestPortfolio.Core.Models;
 namespace TInvestPortfolio.Core.Services;
 
 /// <summary>
-/// Получает позиции выбранного счёта, формирует снимок портфеля и передаёт его экспортёру.
+/// Получает позиции и историю выбранного счёта и передаёт снимок портфеля экспортёру.
 /// </summary>
 public sealed class PortfolioExportService(
     IPortfolioProvider portfolioProvider,
@@ -12,7 +12,7 @@ public sealed class PortfolioExportService(
     IssuerAggregator issuerAggregator)
 {
     /// <summary>
-    /// Экспортирует текущий портфель указанного инвестиционного счёта в файл.
+    /// Экспортирует портфель, выплаты и сделки указанного инвестиционного счёта в файл.
     /// </summary>
     /// <param name="account">Счёт, позиции которого необходимо экспортировать.</param>
     /// <param name="path">Путь к создаваемому файлу экспорта.</param>
@@ -23,8 +23,8 @@ public sealed class PortfolioExportService(
         string path,
         CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<PortfolioPosition> positions = await portfolioProvider.GetPositionsAsync(account, cancellationToken);
-        var snapshot = issuerAggregator.CreateSnapshot(positions);
+        var portfolio = await portfolioProvider.GetPortfolioAsync(account, cancellationToken);
+        var snapshot = issuerAggregator.CreateSnapshot(portfolio);
         await exporter.ExportAsync(snapshot, path, cancellationToken);
 
         return snapshot;

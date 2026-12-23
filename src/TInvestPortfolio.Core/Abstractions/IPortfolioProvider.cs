@@ -3,7 +3,7 @@ using TInvestPortfolio.Core.Models;
 namespace TInvestPortfolio.Core.Abstractions;
 
 /// <summary>
-/// Предоставляет данные инвестиционных счетов и их портфельных позиций.
+/// Предоставляет данные инвестиционных счетов, их позиций и операций.
 /// </summary>
 public interface IPortfolioProvider
 {
@@ -15,12 +15,12 @@ public interface IPortfolioProvider
     Task<IReadOnlyList<InvestmentAccount>> GetAccountsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Возвращает позиции выбранного инвестиционного счёта.
+    /// Возвращает текущие позиции и историю выплат и сделок по ним только на выбранном счёте.
     /// </summary>
-    /// <param name="account">Счёт, позиции которого необходимо получить.</param>
+    /// <param name="account">Счёт, данные которого необходимо получить.</param>
     /// <param name="cancellationToken">Токен отмены операции.</param>
-    /// <returns>Список позиций выбранного счёта.</returns>
-    Task<IReadOnlyList<PortfolioPosition>> GetPositionsAsync(
+    /// <returns>Позиции, выплаты и сделки выбранного счёта.</returns>
+    Task<PortfolioData> GetPortfolioAsync(
         InvestmentAccount account,
         CancellationToken cancellationToken = default);
 }
